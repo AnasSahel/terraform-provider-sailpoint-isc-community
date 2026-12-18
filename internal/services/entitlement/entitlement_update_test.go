@@ -24,7 +24,7 @@ const (
 	createdPATCH = "2026-01-01T00:00:00.50507Z"
 )
 
-func TestPreserveCreated(t *testing.T) {
+func TestKeepPriorString(t *testing.T) {
 	cases := []struct {
 		name         string
 		prior, fresh types.String
@@ -38,7 +38,7 @@ func TestPreserveCreated(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := preserveCreated(tc.prior, tc.fresh); !got.Equal(tc.want) {
+			if got := keepPriorString(tc.prior, tc.fresh); !got.Equal(tc.want) {
 				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
@@ -54,6 +54,16 @@ func mustObjectType(t *testing.T, typ tftypes.Type) tftypes.Object {
 	return obj
 }
 
+func sourceValue(t *testing.T, objType tftypes.Object, name string) tftypes.Value {
+	t.Helper()
+	sourceType := mustObjectType(t, objType.AttributeTypes["source"])
+	return tftypes.NewValue(sourceType, map[string]tftypes.Value{
+		"type": tftypes.NewValue(tftypes.String, "SOURCE"),
+		"id":   tftypes.NewValue(tftypes.String, "src-1"),
+		"name": tftypes.NewValue(tftypes.String, name),
+	})
+}
+
 func ownerValue(t *testing.T, objType tftypes.Object, id string) tftypes.Value {
 	t.Helper()
 	ownerType := mustObjectType(t, objType.AttributeTypes["owner"])
@@ -65,8 +75,9 @@ func ownerValue(t *testing.T, objType tftypes.Object, id string) tftypes.Value {
 }
 
 // Reproduces issue #221 (bug 2): an owner update whose PATCH response formats
-// `created` with more digits than the GET that filled the state.
-func TestUpdate_KeepsCreatedFromState(t *testing.T) {
+// `created` with more digits, and returns another source name, than the GET
+// that filled the state.
+func TestUpdate_KeepsReadOnlyFieldsFromState(t *testing.T) {
 	sch, objType := mustResourceSchema(t)
 	for name := range mustObjectType(t, objType.AttributeTypes["owner"]).AttributeTypes {
 		if name != "type" && name != "id" && name != "name" {
@@ -86,7 +97,8 @@ func TestUpdate_KeepsCreatedFromState(t *testing.T) {
 			patched = true
 		}
 		_, _ = w.Write([]byte(`{"id":"ent-1","name":"ent","attribute":"groups","value":"g",` +
-			`"sourceSchemaObjectType":"group","owner":{"type":"IDENTITY","id":"new-owner","name":"New Owner"},` +
+			`"sourceSchemaObjectType":"group","cloudGoverned":false,` +
+			`"source":{"type":"SOURCE","id":"src-1","name":"Source name from PATCH"},"owner":{"type":"IDENTITY","id":"new-owner","name":"New Owner"},` +
 			`"created":"` + createdPATCH + `","modified":"2026-12-18T00:00:00.123456Z"}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -99,6 +111,7 @@ func TestUpdate_KeepsCreatedFromState(t *testing.T) {
 	base := map[string]tftypes.Value{
 		"id":      tftypes.NewValue(tftypes.String, "ent-1"),
 		"created": tftypes.NewValue(tftypes.String, createdGET),
+		"source":  sourceValue(t, objType, "Source name from GET"),
 	}
 	stateVals := map[string]tftypes.Value{"owner": ownerValue(t, objType, "old-owner")}
 	planVals := map[string]tftypes.Value{"owner": ownerValue(t, objType, "new-owner")}
@@ -126,5 +139,18 @@ func TestUpdate_KeepsCreatedFromState(t *testing.T) {
 	}
 	if created.ValueString() != createdGET {
 		t.Errorf("created = %q, want the planned %q", created.ValueString(), createdGET)
+	}
+	var sourceName types.String
+	resp.Diagnostics.Append(resp.State.GetAttribute(context.Background(), path.Root("source").AtName("name"), &sourceName)...)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read source.name: %v", resp.Diagnostics)
+	}
+	if sourceName.ValueString() != "Source name from GET" {
+		t.Errorf("source.name = %q, want the planned %q", sourceName.ValueString(), "Source name from GET")
+	}
+	var ownerName types.String
+	resp.Diagnostics.Append(resp.State.GetAttribute(context.Background(), path.Root("owner").AtName("name"), &ownerName)...)
+	if ownerName.ValueString() != "New Owner" {
+		t.Errorf("owner.name = %q, want the PATCH value %q", ownerName.ValueString(), "New Owner")
 	}
 }

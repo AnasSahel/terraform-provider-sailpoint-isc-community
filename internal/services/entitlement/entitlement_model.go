@@ -232,16 +232,33 @@ func boolPtrToTF(b *bool) types.Bool {
 	return types.BoolValue(*b)
 }
 
-// preserveCreated returns the prior `created` value when it is known.
+// keepReadOnlyFromState copies the read-only attributes that the plan takes
+// from state (UseStateForUnknown) back from prior after an update.
 //
-// `created` is immutable for a given entitlement, but ISC does not format it
-// the same way on every endpoint: GET returns millisecond precision
-// ("2026-01-01T00:00:00.505Z") while the PATCH response can return more digits
-// ("2026-01-01T00:00:00.50507Z"). Since the plan copies `created` from state,
-// taking the PATCH value verbatim makes Terraform fail with "Provider produced
-// inconsistent result after apply" (issue #221). The prior value is kept;
-// the fresh one is used only when there is no prior value.
-func preserveCreated(prior, fresh types.String) types.String {
+// The PATCH response does not always format or resolve these fields the way GET
+// does, so taking it verbatim makes Terraform fail with "Provider produced
+// inconsistent result after apply" (issue #221):
+//   - `created` can carry more fractional digits (".50507Z" vs ".505Z");
+//   - `source.name` can differ from the name GET returns.
+//
+// None of these can be changed through Terraform, and the plan already promised
+// the prior values, so keeping them is exact. The next refresh reads them from
+// GET as before. A field with no prior value keeps the PATCH value.
+func (m *entitlementModel) keepReadOnlyFromState(prior *entitlementModel) {
+	m.Created = keepPriorString(prior.Created, m.Created)
+	m.Attribute = keepPriorString(prior.Attribute, m.Attribute)
+	m.Value = keepPriorString(prior.Value, m.Value)
+	m.SourceSchemaObjectType = keepPriorString(prior.SourceSchemaObjectType, m.SourceSchemaObjectType)
+	if !prior.CloudGoverned.IsNull() && !prior.CloudGoverned.IsUnknown() {
+		m.CloudGoverned = prior.CloudGoverned
+	}
+	if !prior.Source.IsNull() && !prior.Source.IsUnknown() {
+		m.Source = prior.Source
+	}
+}
+
+// keepPriorString returns prior when it holds a value, fresh otherwise.
+func keepPriorString(prior, fresh types.String) types.String {
 	if prior.IsNull() || prior.IsUnknown() || prior.ValueString() == "" {
 		return fresh
 	}
