@@ -5,6 +5,7 @@ package workflow
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/client"
 )
@@ -29,7 +30,7 @@ const serverOwnedAuthKey = "refID"
 // strippedAuthRef describes one auth reference that was sent but is absent
 // from the API response, or (refID only) came back with another value.
 type strippedAuthRef struct {
-	Step     string // top-level step name
+	Step     string // step label; a step nested in an sp:loop reads "Loop > Inner"
 	Key      string // paramID or refID
 	NonEmpty bool   // the sent value was a non-empty string
 	Absent   bool   // the key is missing from the response (false: refID re-minted)
@@ -55,9 +56,9 @@ func restoreStrippedAuthRefs(got, sent *client.WorkflowDefinitionAPI) []stripped
 		if !ok {
 			continue
 		}
-		walkAuthNode(gotStep, sent.Steps[name], func(key string, val any, absent bool) {
+		walkAuthNode(gotStep, sent.Steps[name], []string{name}, func(step []string, key string, val any, absent bool) {
 			s, isString := val.(string)
-			out = append(out, strippedAuthRef{Step: name, Key: key, NonEmpty: !isString || s != "", Absent: absent})
+			out = append(out, strippedAuthRef{Step: strings.Join(step, " > "), Key: key, NonEmpty: !isString || s != "", Absent: absent})
 		})
 	}
 	return out
@@ -66,8 +67,10 @@ func restoreStrippedAuthRefs(got, sent *client.WorkflowDefinitionAPI) []stripped
 // walkAuthNode walks got and sent in parallel. In every object present on both
 // sides, it reports and restores each auth reference key that sent
 // has and got lacks, or, for refID, holds with another value. It then recurses
-// into the keys both sides share. Arrays are matched index by index.
-func walkAuthNode(got, sent any, report func(key string, val any, absent bool)) {
+// into the keys both sides share. Arrays are matched index by index. step is
+// the chain of step names leading to the current node (entries under a nested
+// "steps" object are sub-steps of an sp:loop).
+func walkAuthNode(got, sent any, step []string, report func(step []string, key string, val any, absent bool)) {
 	switch s := sent.(type) {
 	case map[string]any:
 		g, ok := got.(map[string]any)
@@ -83,13 +86,19 @@ func walkAuthNode(got, sent any, report func(key string, val any, absent bool)) 
 			if inGot && (key != serverOwnedAuthKey || gotVal == val) {
 				continue
 			}
-			report(key, val, !inGot)
+			report(step, key, val, !inGot)
 			g[key] = val
 		}
 		for key, sv := range s {
-			if gv, ok := g[key]; ok {
-				walkAuthNode(gv, sv, report)
+			gv, ok := g[key]
+			if !ok {
+				continue
 			}
+			if key == "steps" {
+				walkSubSteps(gv, sv, step, report)
+				continue
+			}
+			walkAuthNode(gv, sv, step, report)
 		}
 	case []any:
 		g, ok := got.([]any)
@@ -98,8 +107,28 @@ func walkAuthNode(got, sent any, report func(key string, val any, absent bool)) 
 		}
 		for i := range s {
 			if i < len(g) {
-				walkAuthNode(g[i], s[i], report)
+				walkAuthNode(g[i], s[i], step, report)
 			}
+		}
+	}
+}
+
+// walkSubSteps walks a nested "steps" object (an sp:loop body), extending the
+// step chain with each sub-step name.
+func walkSubSteps(got, sent any, step []string, report func(step []string, key string, val any, absent bool)) {
+	s, ok := sent.(map[string]any)
+	if !ok {
+		walkAuthNode(got, sent, step, report)
+		return
+	}
+	g, ok := got.(map[string]any)
+	if !ok {
+		return
+	}
+	for name, sv := range s {
+		if gv, ok := g[name]; ok {
+			sub := append(append([]string{}, step...), name)
+			walkAuthNode(gv, sv, sub, report)
 		}
 	}
 }

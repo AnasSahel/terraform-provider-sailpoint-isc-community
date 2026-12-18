@@ -87,8 +87,8 @@ func TestRestoreStrippedAuthRefs_RestoresTopLevelAndLoop(t *testing.T) {
 	if len(refs) != 8 {
 		t.Errorf("expected 8 restored refs (4 per step), got %d", len(refs))
 	}
-	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"HTTP", "Loop"}) {
-		t.Errorf("expected HTTP and Loop to be reported, got %v", steps)
+	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"HTTP", "Loop > HTTP Inner"}) {
+		t.Errorf("expected HTTP and the loop sub-step to be reported, got %v", steps)
 	}
 
 	if !reflect.DeepEqual(got, sent) {
@@ -173,9 +173,9 @@ func TestRestoreStrippedAuthRefs_SandboxCase(t *testing.T) {
 		gotJSON, _ := json.Marshal(got)
 		t.Fatalf("expected state to match the configuration, got %s", gotJSON)
 	}
-	// Only the loop step lost a real value; the re-minted refID is not a warning.
-	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"Loop"}) {
-		t.Errorf("expected only Loop to be reported, got %v", steps)
+	// Only the loop sub-step lost a real value; the re-minted refID is not a warning.
+	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"Loop > HTTP Inner"}) {
+		t.Errorf("expected only the loop sub-step to be reported, got %v", steps)
 	}
 }
 
@@ -267,5 +267,21 @@ func TestRestoreStrippedAuthRefs_IgnoresUnrelatedKeysAndMissingSteps(t *testing.
 	}
 	if refs := restoreStrippedAuthRefs(got, nil); refs != nil {
 		t.Error("nil sent definition must be a no-op")
+	}
+}
+
+// The second sandbox case of #221: POST stripped the top-level step, the loop kept its refs.
+func TestRestoreStrippedAuthRefs_ReportsTopLevelOnly(t *testing.T) {
+	t.Parallel()
+
+	sent := definitionWith(t, httpStepJSON, httpStepJSON)
+	got := definitionWith(t, strippedHTTPStepJSON, httpStepJSON)
+
+	refs := restoreStrippedAuthRefs(got, sent)
+	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"HTTP"}) {
+		t.Errorf("expected only HTTP to be reported, got %v", steps)
+	}
+	if !reflect.DeepEqual(got, sent) {
+		t.Error("expected state to match the configuration")
 	}
 }

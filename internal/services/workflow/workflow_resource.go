@@ -375,10 +375,9 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 	if steps := nonEmptyStrippedSteps(restoreStrippedAuthRefs(workflowAPIResponse.Definition, apiCreateRequest.Definition)); len(steps) > 0 {
 		resp.Diagnostics.AddWarning(
 			"SailPoint Did Not Store sp:http Auth References",
-			fmt.Sprintf("Workflow %q was created, but SailPoint did not store the paramID/refID of these steps "+
-				"(ISC drops them for sp:http steps inside an sp:loop): %s. The configured values are kept in state "+
-				"so the apply succeeds, but these steps will fail at run time until their authentication is set "+
-				"in the Workflow Builder.",
+			fmt.Sprintf("Workflow %q was created, but SailPoint did not store the paramID/refID of these sp:http "+
+				"steps: %s. The configured values are kept in state so the apply succeeds, but these steps will "+
+				"fail at run time until their authentication is set in the Workflow Builder.",
 				workflowAPIResponse.ID, strings.Join(steps, ", ")),
 		)
 	}
