@@ -4,9 +4,7 @@
 package workflow
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"testing"
 
@@ -79,36 +77,19 @@ func definitionWith(t *testing.T, step string, loopInner string) *client.Workflo
 	}
 }
 
-func TestFindStrippedAuthRefs_TopLevelAndLoop(t *testing.T) {
-	t.Parallel()
-
-	sent := definitionWith(t, httpStepJSON, httpStepJSON)
-	got := definitionWith(t, strippedHTTPStepJSON, strippedHTTPStepJSON)
-
-	refs := findStrippedAuthRefs(got, sent)
-	// Per step: paramID + refID on param_oauth, empty paramID on header and scopes.
-	if len(refs) != 8 {
-		t.Fatalf("expected 8 stripped refs (4 per step), got %d: %+v", len(refs), refs)
-	}
-	if !hasNonEmptyStrippedAuthRef(refs) {
-		t.Error("expected a non-empty stripped ref")
-	}
-	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"HTTP", "Loop"}) {
-		t.Errorf("expected HTTP and Loop to lose non-empty refs, got %v", steps)
-	}
-	// find must not modify the response.
-	if !reflect.DeepEqual(got, definitionWith(t, strippedHTTPStepJSON, strippedHTTPStepJSON)) {
-		t.Error("findStrippedAuthRefs modified the response")
-	}
-}
-
 func TestRestoreStrippedAuthRefs_RestoresTopLevelAndLoop(t *testing.T) {
 	t.Parallel()
 
 	sent := definitionWith(t, httpStepJSON, httpStepJSON)
 	got := definitionWith(t, strippedHTTPStepJSON, strippedHTTPStepJSON)
 
-	restoreStrippedAuthRefs(got, sent)
+	refs := restoreStrippedAuthRefs(got, sent)
+	if len(refs) != 8 {
+		t.Errorf("expected 8 restored refs (4 per step), got %d", len(refs))
+	}
+	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"HTTP", "Loop"}) {
+		t.Errorf("expected HTTP and Loop to be reported, got %v", steps)
+	}
 
 	if !reflect.DeepEqual(got, sent) {
 		gotJSON, _ := json.Marshal(got)
@@ -140,21 +121,71 @@ func TestRestoreStrippedAuthRefs_OnlyEmptyParamIDDropped(t *testing.T) {
 	if len(refs) != 2 {
 		t.Fatalf("expected 2 restored empty paramIDs, got %+v", refs)
 	}
-	if hasNonEmptyStrippedAuthRef(refs) {
-		t.Error("an empty paramID must not count as a non-empty stripped ref")
+	if steps := nonEmptyStrippedSteps(refs); len(steps) != 0 {
+		t.Errorf("an empty paramID must not be reported, got %v", steps)
 	}
 	if !reflect.DeepEqual(got, sent) {
 		t.Error("expected the empty paramIDs to be restored")
 	}
 }
 
-func TestRestoreStrippedAuthRefs_KeepsServerValue(t *testing.T) {
+// mintedHTTPStepJSON is the top-level step as ISC stores it: paramID kept, refID re-minted.
+const mintedHTTPStepJSON = `{
+  "actionId": "sp:http",
+  "type": "action",
+  "nextStep": "end",
+  "attributes": {
+    "method": "get",
+    "param_authenticationRef": "oauth",
+    "param_oauth": {"mapping": {"auth_client_id": "clientId"}, "paramID": "param-1", "paramType": "1.4", "refID": "minted-1"},
+    "param_header": {"mapping": {"auth_header_name": "headerName"}, "paramType": "1.3"},
+    "param_oauth_scopes": {"mapping": {"auth_scopes": "scopes"}, "paramType": "3.1"}
+  }
+}`
+
+func authBlock(t *testing.T, def *client.WorkflowDefinitionAPI, path ...string) map[string]any {
+	t.Helper()
+	var node any = def.Steps
+	for _, key := range path {
+		m, ok := node.(map[string]any)
+		if !ok {
+			t.Fatalf("%q: parent is not an object", key)
+		}
+		node = m[key]
+	}
+	m, ok := node.(map[string]any)
+	if !ok {
+		t.Fatalf("%v is not an object", path)
+	}
+	return m
+}
+
+// The sandbox case of #221: top-level refID re-minted, loop step stripped of both refs.
+func TestRestoreStrippedAuthRefs_SandboxCase(t *testing.T) {
 	t.Parallel()
 
-	// A refID the server returns (e.g. a minted one) is real drift: never overwrite it.
+	sent := definitionWith(t, httpStepJSON, httpStepJSON)
+	got := definitionWith(t, mintedHTTPStepJSON, strippedHTTPStepJSON)
+
+	refs := restoreStrippedAuthRefs(got, sent)
+
+	if !reflect.DeepEqual(got, sent) {
+		gotJSON, _ := json.Marshal(got)
+		t.Fatalf("expected state to match the configuration, got %s", gotJSON)
+	}
+	// Only the loop step lost a real value; the re-minted refID is not a warning.
+	if steps := nonEmptyStrippedSteps(refs); !reflect.DeepEqual(steps, []string{"Loop"}) {
+		t.Errorf("expected only Loop to be reported, got %v", steps)
+	}
+}
+
+func TestRestoreStrippedAuthRefs_DifferentParamIDIsDrift(t *testing.T) {
+	t.Parallel()
+
+	// A different paramID means another credential: real drift, keep the server value.
 	got := &client.WorkflowDefinitionAPI{Steps: map[string]any{
 		"HTTP": map[string]any{"attributes": map[string]any{
-			"param_oauth": map[string]any{"paramID": "param-1", "refID": "minted"},
+			"param_oauth": map[string]any{"paramID": "param-2", "refID": "ref-1"},
 		}},
 	}}
 	sent := &client.WorkflowDefinitionAPI{Steps: map[string]any{
@@ -166,21 +197,51 @@ func TestRestoreStrippedAuthRefs_KeepsServerValue(t *testing.T) {
 	if refs := restoreStrippedAuthRefs(got, sent); len(refs) != 0 {
 		t.Fatalf("expected nothing restored, got %+v", refs)
 	}
-	steps, ok := got.Steps["HTTP"].(map[string]any)
-	if !ok {
-		t.Fatal("step is not an object")
+	if o := authBlock(t, got, "HTTP", "attributes", "param_oauth"); o["paramID"] != "param-2" {
+		t.Errorf("expected the server paramID to be kept, got %v", o["paramID"])
 	}
-	a, ok := steps["attributes"].(map[string]any)
-	if !ok {
-		t.Fatal("attributes is not an object")
+}
+
+func TestCarryServerRefIDs(t *testing.T) {
+	t.Parallel()
+
+	current := definitionWith(t, mintedHTTPStepJSON, mintedHTTPStepJSON)
+	outgoing := definitionWith(t, httpStepJSON, httpStepJSON)
+
+	carryServerRefIDs(outgoing, current)
+
+	for _, path := range [][]string{
+		{"HTTP", "attributes", "param_oauth"},
+		{"Loop", "attributes", "steps", "HTTP Inner", "attributes", "param_oauth"},
+	} {
+		if o := authBlock(t, outgoing, path...); o["refID"] != "minted-1" {
+			t.Errorf("%v: expected the refID ISC holds, got %v", path, o["refID"])
+		}
 	}
-	o, ok := a["param_oauth"].(map[string]any)
-	if !ok {
-		t.Fatal("param_oauth is not an object")
+}
+
+func TestCarryServerRefIDs_KeepsConfiguredWhenCredentialChangesOrRefMissing(t *testing.T) {
+	t.Parallel()
+
+	current := &client.WorkflowDefinitionAPI{Steps: map[string]any{
+		"A": map[string]any{"attributes": map[string]any{"param_oauth": map[string]any{"paramID": "old", "refID": "minted"}}},
+		"B": map[string]any{"attributes": map[string]any{"param_oauth": map[string]any{"paramType": "1.4"}}},
+	}}
+	outgoing := &client.WorkflowDefinitionAPI{Steps: map[string]any{
+		"A": map[string]any{"attributes": map[string]any{"param_oauth": map[string]any{"paramID": "new", "refID": "ref-1"}}},
+		"B": map[string]any{"attributes": map[string]any{"param_oauth": map[string]any{"paramID": "p", "refID": "ref-2"}}},
+	}}
+
+	carryServerRefIDs(outgoing, current)
+
+	if o := authBlock(t, outgoing, "A", "attributes", "param_oauth"); o["refID"] != "ref-1" {
+		t.Errorf("credential changed: expected the configured refID, got %v", o["refID"])
 	}
-	if o["refID"] != "minted" {
-		t.Errorf("expected the server refID to be kept, got %v", o["refID"])
+	if o := authBlock(t, outgoing, "B", "attributes", "param_oauth"); o["refID"] != "ref-2" {
+		t.Errorf("no refID in ISC: expected the configured refID, got %v", o["refID"])
 	}
+	carryServerRefIDs(nil, current) // must not panic
+	carryServerRefIDs(outgoing, nil)
 }
 
 func TestRestoreStrippedAuthRefs_IgnoresUnrelatedKeysAndMissingSteps(t *testing.T) {
@@ -206,50 +267,5 @@ func TestRestoreStrippedAuthRefs_IgnoresUnrelatedKeysAndMissingSteps(t *testing.
 	}
 	if refs := restoreStrippedAuthRefs(got, nil); refs != nil {
 		t.Error("nil sent definition must be a no-op")
-	}
-}
-
-func TestReapplyCreatedDefinition_SendsConfiguredDefinition(t *testing.T) {
-	t.Parallel()
-
-	updater := &fakeWorkflowUpdater{}
-	created := &client.WorkflowAPI{
-		ID: "wf-1", Name: "Repro", Enabled: boolPtr(false),
-		Created:    "2026-12-18T10:00:00Z",
-		Definition: definitionWith(t, strippedHTTPStepJSON, strippedHTTPStepJSON),
-	}
-	configured := definitionWith(t, httpStepJSON, httpStepJSON)
-
-	got, err := reapplyCreatedDefinition(context.Background(), updater, created, configured)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if updater.calls != 1 || updater.gotID != "wf-1" {
-		t.Fatalf("expected one update for wf-1, got %d calls for %q", updater.calls, updater.gotID)
-	}
-	if updater.gotBody.Definition != configured {
-		t.Error("expected the PUT to carry the configured definition")
-	}
-	if updater.gotBody.Enabled == nil || *updater.gotBody.Enabled {
-		t.Error("expected the workflow to stay disabled")
-	}
-	if updater.gotBody.ID != "" || updater.gotBody.Created != "" {
-		t.Error("expected server-owned fields to stay out of the PUT body")
-	}
-	if len(findStrippedAuthRefs(got.Definition, configured)) != 0 {
-		t.Error("expected the re-applied definition to carry every auth ref")
-	}
-}
-
-func TestReapplyCreatedDefinition_Errors(t *testing.T) {
-	t.Parallel()
-
-	if _, err := reapplyCreatedDefinition(context.Background(), &fakeWorkflowUpdater{}, nil, nil); err == nil {
-		t.Error("expected an error for a nil created workflow")
-	}
-
-	updater := &fakeWorkflowUpdater{err: errors.New("boom")}
-	if _, err := reapplyCreatedDefinition(context.Background(), updater, &client.WorkflowAPI{ID: "wf-1"}, nil); err == nil {
-		t.Error("expected the update error to be returned")
 	}
 }

@@ -341,24 +341,6 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// POST strips the Storage Parameter references (paramID/refID) of sp:http
-	// steps, also inside loops. Send the definition again with a PUT, which keeps
-	// them, so the workflow in ISC matches the configuration. (#221)
-	if hasNonEmptyStrippedAuthRef(findStrippedAuthRefs(workflowAPIResponse.Definition, apiCreateRequest.Definition)) {
-		tflog.Debug(ctx, "Re-applying workflow definition to restore sp:http auth references stripped on create", map[string]any{
-			"id": workflowAPIResponse.ID,
-		})
-		reapplied, reapplyErr := reapplyCreatedDefinition(ctx, r.client, workflowAPIResponse, apiCreateRequest.Definition)
-		if reapplyErr != nil {
-			resp.Diagnostics.AddWarning(
-				"Could Not Re-apply SailPoint Workflow Definition",
-				fmt.Sprintf("Workflow %q was created, but re-sending its definition to restore the sp:http auth references failed: %s", workflowAPIResponse.ID, reapplyErr.Error()),
-			)
-		} else {
-			workflowAPIResponse = reapplied
-		}
-	}
-
 	// The API always creates workflows disabled. When the configuration asks for
 	// enabled = true, enable it with a follow-up update so state matches the plan. (#175)
 	if plan.Enabled.ValueBool() {
@@ -387,14 +369,16 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		workflowAPIResponse = enabledWorkflow
 	}
 
-	// Keep the sent auth references the API left out of its response, so an
-	// empty paramID (always dropped) or a reference the API refused to store
-	// does not cause "inconsistent result after apply". (#221)
+	// Keep the sent auth references the API left out of its response, and the
+	// configured refID where ISC minted its own, so they do not cause
+	// "inconsistent result after apply". (#221)
 	if steps := nonEmptyStrippedSteps(restoreStrippedAuthRefs(workflowAPIResponse.Definition, apiCreateRequest.Definition)); len(steps) > 0 {
 		resp.Diagnostics.AddWarning(
 			"SailPoint Did Not Store sp:http Auth References",
-			fmt.Sprintf("Workflow %q was created, but SailPoint did not keep the paramID/refID of these steps: %s. "+
-				"The configured values are kept in state; the steps may fail at run time until the authentication is set in ISC.",
+			fmt.Sprintf("Workflow %q was created, but SailPoint did not store the paramID/refID of these steps "+
+				"(ISC drops them for sp:http steps inside an sp:loop): %s. The configured values are kept in state "+
+				"so the apply succeeds, but these steps will fail at run time until their authentication is set "+
+				"in the Workflow Builder.",
 				workflowAPIResponse.ID, strings.Join(steps, ", ")),
 		)
 	}
@@ -480,7 +464,8 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 	}
 
 	// Keep the auth references from prior state that the API leaves out (an
-	// empty paramID is never returned), so they do not show as drift. (#221)
+	// empty paramID is never returned) and the refID ISC re-minted, so they do
+	// not show as drift. (#221)
 	if prior, priorDiags := priorState.ToAPI(ctx); !priorDiags.HasError() {
 		restoreStrippedAuthRefs(workflowResponse.Definition, prior.Definition)
 	}
@@ -550,6 +535,26 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	// refID is server-owned: send the refIDs ISC holds for this workflow rather
+	// than the configured ones, which ISC would store as-is and fail on at run
+	// time. The configured definition is kept apart to build state. (#221)
+	configured, diags := plan.ToAPIUpdate(ctx)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	current, err := r.client.GetWorkflow(ctx, state.ID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError(
+			"Error Reading SailPoint Workflow Before Update",
+			fmt.Sprintf("Could not read SailPoint Workflow %q to keep its sp:http refIDs: %s", state.ID.ValueString(), err.Error()),
+		)
+		return
+	}
+	if current != nil {
+		carryServerRefIDs(apiUpdateRequest.Definition, current.Definition)
+	}
+
 	// Preserve the trigger from current state (managed by workflow_trigger resource)
 	if !state.Trigger.IsNull() && !state.Trigger.IsUnknown() {
 		var trigger client.WorkflowTriggerAPI
@@ -583,8 +588,8 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	// Keep the sent auth references the API leaves out of its response. (#221)
-	restoreStrippedAuthRefs(workflowAPIResponse.Definition, apiUpdateRequest.Definition)
+	// Keep the configured auth references the API leaves out or re-mints. (#221)
+	restoreStrippedAuthRefs(workflowAPIResponse.Definition, configured.Definition)
 
 	// Map the API response back to the resource model
 	var newState workflowModel

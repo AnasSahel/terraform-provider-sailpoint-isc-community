@@ -4,46 +4,41 @@
 package workflow
 
 import (
-	"context"
-	"errors"
 	"sort"
 
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/client"
 )
 
 // httpAuthRefKeys are the Storage Parameter reference keys of an sp:http step's
-// auth blocks (param_oauth, param_header, param_oauth_scopes, ...). The
-// SailPoint API drops them from what it returns in some cases (#221):
-//   - on POST /workflows/v1 it strips paramID and refID, even non-empty ones;
-//   - on any write it drops an empty paramID ("").
+// auth blocks (param_oauth, param_header, param_oauth_scopes, ...). SailPoint
+// does not store them as sent (#221):
+//   - refID is server-owned: ISC mints its own per workflow on create, so the
+//     configured value (often copied from another workflow) comes back different;
+//   - POST /workflows/v1 can strip paramID and refID, and writes drop an empty
+//     paramID ("").
 //
-// The provider treats "key absent in the API response" as "keep what was sent",
-// at any depth, so steps nested inside an sp:loop (attributes.steps) are covered.
-// A value the API returns, even a different one, is never overwritten: that is
-// real drift, handled by ignore_json_changes.
+// The provider keeps what was sent in state when a key is absent from the API
+// response and, for refID, also when the value differs. The walk is recursive,
+// so steps nested inside an sp:loop (attributes.steps) are covered. A different
+// paramID is real drift (another credential) and is left as returned.
 var httpAuthRefKeys = []string{"paramID", "refID"}
 
+// serverOwnedAuthKey is the auth reference key whose value ISC owns.
+const serverOwnedAuthKey = "refID"
+
 // strippedAuthRef describes one auth reference that was sent but is absent
-// from the API response.
+// from the API response, or (refID only) came back with another value.
 type strippedAuthRef struct {
 	Step     string // top-level step name
 	Key      string // paramID or refID
 	NonEmpty bool   // the sent value was a non-empty string
+	Absent   bool   // the key is missing from the response (false: refID re-minted)
 }
 
-// findStrippedAuthRefs lists the auth references present in sent but absent in
-// got, step by step. It does not modify anything.
-func findStrippedAuthRefs(got, sent *client.WorkflowDefinitionAPI) []strippedAuthRef {
-	return walkStrippedAuthRefs(got, sent, false)
-}
-
-// restoreStrippedAuthRefs copies back into got every auth reference that is
-// present in sent but absent in got, and returns what it restored.
+// restoreStrippedAuthRefs copies back into got every auth reference that sent
+// has and got lacks, plus every refID that got holds with another value, and
+// returns what it restored.
 func restoreStrippedAuthRefs(got, sent *client.WorkflowDefinitionAPI) []strippedAuthRef {
-	return walkStrippedAuthRefs(got, sent, true)
-}
-
-func walkStrippedAuthRefs(got, sent *client.WorkflowDefinitionAPI, restore bool) []strippedAuthRef {
 	if got == nil || sent == nil || got.Steps == nil || sent.Steps == nil {
 		return nil
 	}
@@ -60,19 +55,19 @@ func walkStrippedAuthRefs(got, sent *client.WorkflowDefinitionAPI, restore bool)
 		if !ok {
 			continue
 		}
-		walkAuthNode(gotStep, sent.Steps[name], restore, func(key string, val any) {
+		walkAuthNode(gotStep, sent.Steps[name], func(key string, val any, absent bool) {
 			s, isString := val.(string)
-			out = append(out, strippedAuthRef{Step: name, Key: key, NonEmpty: !isString || s != ""})
+			out = append(out, strippedAuthRef{Step: name, Key: key, NonEmpty: !isString || s != "", Absent: absent})
 		})
 	}
 	return out
 }
 
 // walkAuthNode walks got and sent in parallel. In every object present on both
-// sides, it reports (and optionally restores) each auth reference key that sent
-// has and got lacks, then recurses into the keys both sides share. Arrays are
-// matched index by index.
-func walkAuthNode(got, sent any, restore bool, report func(key string, val any)) {
+// sides, it reports and restores each auth reference key that sent
+// has and got lacks, or, for refID, holds with another value. It then recurses
+// into the keys both sides share. Arrays are matched index by index.
+func walkAuthNode(got, sent any, report func(key string, val any, absent bool)) {
 	switch s := sent.(type) {
 	case map[string]any:
 		g, ok := got.(map[string]any)
@@ -84,17 +79,16 @@ func walkAuthNode(got, sent any, restore bool, report func(key string, val any))
 			if !inSent {
 				continue
 			}
-			if _, inGot := g[key]; inGot {
+			gotVal, inGot := g[key]
+			if inGot && (key != serverOwnedAuthKey || gotVal == val) {
 				continue
 			}
-			report(key, val)
-			if restore {
-				g[key] = val
-			}
+			report(key, val, !inGot)
+			g[key] = val
 		}
 		for key, sv := range s {
 			if gv, ok := g[key]; ok {
-				walkAuthNode(gv, sv, restore, report)
+				walkAuthNode(gv, sv, report)
 			}
 		}
 	case []any:
@@ -104,30 +98,19 @@ func walkAuthNode(got, sent any, restore bool, report func(key string, val any))
 		}
 		for i := range s {
 			if i < len(g) {
-				walkAuthNode(g[i], s[i], restore, report)
+				walkAuthNode(g[i], s[i], report)
 			}
 		}
 	}
 }
 
-// hasNonEmptyStrippedAuthRef reports whether any stripped reference carried a
-// real value (as opposed to an empty paramID, which the API drops harmlessly).
-func hasNonEmptyStrippedAuthRef(refs []strippedAuthRef) bool {
-	for _, r := range refs {
-		if r.NonEmpty {
-			return true
-		}
-	}
-	return false
-}
-
-// nonEmptyStrippedSteps returns the sorted, de-duplicated step names that lost
-// a non-empty auth reference.
+// nonEmptyStrippedSteps returns the sorted, de-duplicated step names whose
+// non-empty auth reference was removed by the API.
 func nonEmptyStrippedSteps(refs []strippedAuthRef) []string {
 	seen := map[string]bool{}
 	var steps []string
 	for _, r := range refs {
-		if r.NonEmpty && !seen[r.Step] {
+		if r.NonEmpty && r.Absent && !seen[r.Step] {
 			seen[r.Step] = true
 			steps = append(steps, r.Step)
 		}
@@ -136,30 +119,49 @@ func nonEmptyStrippedSteps(refs []strippedAuthRef) []string {
 	return steps
 }
 
-// reapplyCreatedDefinition sends the configured definition again with a full
-// update (PUT) right after create. POST /workflows/v1 strips the Storage
-// Parameter references of sp:http steps, while PUT keeps them (#221). The
-// workflow stays disabled here; enableCreatedWorkflow runs afterwards if needed.
-func reapplyCreatedDefinition(ctx context.Context, updater workflowUpdater, created *client.WorkflowAPI, definition *client.WorkflowDefinitionAPI) (*client.WorkflowAPI, error) {
-	if created == nil {
-		return nil, errors.New("created workflow is nil")
+// carryServerRefIDs copies the refIDs ISC currently holds into an outgoing
+// definition, so an update never replaces the refID ISC minted for this
+// workflow with the configured one (a PUT stores any refID as-is, and a foreign
+// one fails at run time with "failed to fetch SPS values"). A refID is carried
+// only where the auth block points at the same paramID on both sides; when the
+// configuration switches credential, the configured refID is sent.
+func carryServerRefIDs(outgoing, current *client.WorkflowDefinitionAPI) {
+	if outgoing == nil || current == nil || outgoing.Steps == nil || current.Steps == nil {
+		return
 	}
+	for name, step := range outgoing.Steps {
+		if cur, ok := current.Steps[name]; ok {
+			carryRefIDNode(step, cur)
+		}
+	}
+}
 
-	body := client.WorkflowAPI{
-		Name:        created.Name,
-		Owner:       created.Owner,
-		Description: created.Description,
-		Definition:  definition,
-		Trigger:     created.Trigger,
-		Enabled:     created.Enabled,
+func carryRefIDNode(out, cur any) {
+	switch o := out.(type) {
+	case map[string]any:
+		c, ok := cur.(map[string]any)
+		if !ok {
+			return
+		}
+		if curRef, ok := c[serverOwnedAuthKey]; ok {
+			if _, outHas := o[serverOwnedAuthKey]; outHas && o["paramID"] == c["paramID"] {
+				o[serverOwnedAuthKey] = curRef
+			}
+		}
+		for key, ov := range o {
+			if cv, ok := c[key]; ok {
+				carryRefIDNode(ov, cv)
+			}
+		}
+	case []any:
+		c, ok := cur.([]any)
+		if !ok {
+			return
+		}
+		for i := range o {
+			if i < len(c) {
+				carryRefIDNode(o[i], c[i])
+			}
+		}
 	}
-
-	updated, err := updater.UpdateWorkflow(ctx, created.ID, &body)
-	if err != nil {
-		return nil, err
-	}
-	if updated == nil {
-		return nil, errors.New("received nil response from SailPoint API")
-	}
-	return updated, nil
 }
