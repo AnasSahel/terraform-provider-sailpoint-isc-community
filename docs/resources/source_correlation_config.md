@@ -66,6 +66,6 @@ Optional:
 
 - `complex` (Boolean) Whether the assignment uses a complex expression. Server-resolved when not set.
 - `filter_string` (String) An additional filter expression applied to candidate accounts before correlation.
-- `ignore_case` (Boolean) Whether the comparison is case-insensitive.
-- `match_mode` (String) Match mode for string comparisons (e.g. `ANYWHERE`, `START`, `END`, `EXACT`).
-- `operation` (String) Comparison operation. Defaults to `EQ`.
+- `ignore_case` (Boolean) Whether the comparison is case-insensitive. Server-resolved when not set.
+- `match_mode` (String) Match mode for string comparisons (e.g. `ANYWHERE`, `START`, `END`, `EXACT`). Server-resolved when not set.
+- `operation` (String) Comparison operation. Server-resolved when not set (ISC uses `EQ`).

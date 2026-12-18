@@ -84,6 +84,71 @@ func (m *sourceCorrelationConfigModel) NeedsUpdate(state *sourceCorrelationConfi
 }
 
 // ---------------------------------------------------------------------------
+// ResolveComputedFromState fills unknown computed values in the plan from the
+// prior state, without ever planning a null the server will replace. See
+// ModifyPlan for the reasons.
+// ---------------------------------------------------------------------------
+
+func (m *sourceCorrelationConfigModel) ResolveComputedFromState(state *sourceCorrelationConfigModel) {
+	if m.Name.IsUnknown() && !state.Name.IsNull() && !state.Name.IsUnknown() {
+		m.Name = state.Name
+	}
+
+	used := make([]bool, len(state.AttributeAssignments))
+	for i := range m.AttributeAssignments {
+		p := &m.AttributeAssignments[i]
+		j := matchingAssignment(p, state.AttributeAssignments, used, i)
+		if j < 0 {
+			continue
+		}
+		used[j] = true
+		s := state.AttributeAssignments[j]
+		p.Operation = stringFromState(p.Operation, s.Operation)
+		p.Complex = boolFromState(p.Complex, s.Complex)
+		p.IgnoreCase = boolFromState(p.IgnoreCase, s.IgnoreCase)
+		p.MatchMode = stringFromState(p.MatchMode, s.MatchMode)
+	}
+}
+
+// matchingAssignment returns the index of the unused state assignment with the
+// same property and value as p, preferring the one at the same position.
+func matchingAssignment(p *correlationAttributeAssignmentModel, state []correlationAttributeAssignmentModel, used []bool, pos int) int {
+	same := func(j int) bool {
+		return !used[j] && sameRule(p, &state[j])
+	}
+	if pos < len(state) && same(pos) {
+		return pos
+	}
+	for j := range state {
+		if same(j) {
+			return j
+		}
+	}
+	return -1
+}
+
+func sameRule(a, b *correlationAttributeAssignmentModel) bool {
+	if a.Property.IsUnknown() || a.Value.IsUnknown() {
+		return false
+	}
+	return a.Property.Equal(b.Property) && a.Value.Equal(b.Value)
+}
+
+func stringFromState(plan, state types.String) types.String {
+	if plan.IsUnknown() && !state.IsNull() && !state.IsUnknown() {
+		return state
+	}
+	return plan
+}
+
+func boolFromState(plan, state types.Bool) types.Bool {
+	if plan.IsUnknown() && !state.IsNull() && !state.IsUnknown() {
+		return state
+	}
+	return plan
+}
+
+// ---------------------------------------------------------------------------
 // Conversion helpers
 // ---------------------------------------------------------------------------
 

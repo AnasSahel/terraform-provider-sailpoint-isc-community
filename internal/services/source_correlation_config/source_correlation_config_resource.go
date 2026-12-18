@@ -13,9 +13,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
@@ -23,6 +23,7 @@ var (
 	_ resource.Resource                = &sourceCorrelationConfigResource{}
 	_ resource.ResourceWithConfigure   = &sourceCorrelationConfigResource{}
 	_ resource.ResourceWithImportState = &sourceCorrelationConfigResource{}
+	_ resource.ResourceWithModifyPlan  = &sourceCorrelationConfigResource{}
 )
 
 type sourceCorrelationConfigResource struct {
@@ -65,34 +66,22 @@ func attributeAssignmentNestedAttr() schema.ListNestedAttribute {
 				"operation": schema.StringAttribute{
 					Optional:            true,
 					Computed:            true,
-					MarkdownDescription: "Comparison operation. Defaults to `EQ`.",
-					PlanModifiers: []planmodifier.String{
-						stringplanmodifier.UseStateForUnknown(),
-					},
+					MarkdownDescription: "Comparison operation. Server-resolved when not set (ISC uses `EQ`).",
 				},
 				"complex": schema.BoolAttribute{
 					Optional:            true,
 					Computed:            true,
 					MarkdownDescription: "Whether the assignment uses a complex expression. Server-resolved when not set.",
-					PlanModifiers: []planmodifier.Bool{
-						boolplanmodifier.UseStateForUnknown(),
-					},
 				},
 				"ignore_case": schema.BoolAttribute{
 					Optional:            true,
 					Computed:            true,
-					MarkdownDescription: "Whether the comparison is case-insensitive.",
-					PlanModifiers: []planmodifier.Bool{
-						boolplanmodifier.UseStateForUnknown(),
-					},
+					MarkdownDescription: "Whether the comparison is case-insensitive. Server-resolved when not set.",
 				},
 				"match_mode": schema.StringAttribute{
 					Optional:            true,
 					Computed:            true,
-					MarkdownDescription: "Match mode for string comparisons (e.g. `ANYWHERE`, `START`, `END`, `EXACT`).",
-					PlanModifiers: []planmodifier.String{
-						stringplanmodifier.UseStateForUnknown(),
-					},
+					MarkdownDescription: "Match mode for string comparisons (e.g. `ANYWHERE`, `START`, `END`, `EXACT`). Server-resolved when not set.",
 				},
 				"filter_string": schema.StringAttribute{
 					Optional:            true,
@@ -131,13 +120,46 @@ func (r *sourceCorrelationConfigResource) Schema(_ context.Context, _ resource.S
 			"name": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Server-assigned name of the correlation config (e.g. `AD Correlation Config`).",
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
 			},
 			"attribute_assignments": attributeAssignmentNestedAttr(),
 		},
 	}
+}
+
+// ModifyPlan resolves the server-computed attributes (`name`, and `operation`,
+// `complex`, `ignore_case`, `match_mode` on each assignment) left unknown by
+// the framework when the resource changes.
+//
+// A plain UseStateForUnknown is wrong here for two reasons (#221):
+//   - it copies a null prior value into the plan (the GET of a config never
+//     saved omits `name` and the assignment flags), so the plan says null and
+//     the PUT response says `false` / "<source> Account Correlation Config";
+//   - on a list it matches by index, so a rule added or reordered inherits the
+//     flags of whatever rule sat at that index before.
+//
+// Instead, a value is copied only when it is known in state, and for an
+// assignment only from the state entry with the same property and value.
+// Everything else stays unknown ("known after apply").
+func (r *sourceCorrelationConfigResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return // destroy, or create: nothing to carry over
+	}
+
+	var assignments types.List
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("attribute_assignments"), &assignments)...)
+	if resp.Diagnostics.HasError() || assignments.IsUnknown() {
+		return
+	}
+
+	var plan, state sourceCorrelationConfigModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	plan.ResolveComputedFromState(&state)
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 // Create adopts the existing correlation config for a source. If the plan differs
