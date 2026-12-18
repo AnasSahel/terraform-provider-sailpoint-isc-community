@@ -403,6 +403,10 @@ func (r *entitlementResource) Update(ctx context.Context, req resource.UpdateReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	// The PATCH response can format `created` with more fractional digits than
+	// GET does (e.g. ".50507Z" vs ".505Z"). The plan carries the prior value
+	// (UseStateForUnknown), so keep it to avoid "inconsistent result after apply".
+	newState.Created = preserveCreated(state.Created, newState.Created)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 	tflog.Info(ctx, "Successfully updated entitlement", map[string]any{
 		"id":      newState.ID.ValueString(),

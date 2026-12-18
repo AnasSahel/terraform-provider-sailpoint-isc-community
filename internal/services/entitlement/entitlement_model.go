@@ -231,3 +231,19 @@ func boolPtrToTF(b *bool) types.Bool {
 	}
 	return types.BoolValue(*b)
 }
+
+// preserveCreated returns the prior `created` value when it is known.
+//
+// `created` is immutable for a given entitlement, but ISC does not format it
+// the same way on every endpoint: GET returns millisecond precision
+// ("2026-01-01T00:00:00.505Z") while the PATCH response can return more digits
+// ("2026-01-01T00:00:00.50507Z"). Since the plan copies `created` from state,
+// taking the PATCH value verbatim makes Terraform fail with "Provider produced
+// inconsistent result after apply" (issue #221). The prior value is kept;
+// the fresh one is used only when there is no prior value.
+func preserveCreated(prior, fresh types.String) types.String {
+	if prior.IsNull() || prior.IsUnknown() || prior.ValueString() == "" {
+		return fresh
+	}
+	return prior
+}
