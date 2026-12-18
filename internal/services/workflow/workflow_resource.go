@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/client"
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/common"
@@ -340,6 +341,24 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	// POST strips the Storage Parameter references (paramID/refID) of sp:http
+	// steps, also inside loops. Send the definition again with a PUT, which keeps
+	// them, so the workflow in ISC matches the configuration. (#221)
+	if hasNonEmptyStrippedAuthRef(findStrippedAuthRefs(workflowAPIResponse.Definition, apiCreateRequest.Definition)) {
+		tflog.Debug(ctx, "Re-applying workflow definition to restore sp:http auth references stripped on create", map[string]any{
+			"id": workflowAPIResponse.ID,
+		})
+		reapplied, reapplyErr := reapplyCreatedDefinition(ctx, r.client, workflowAPIResponse, apiCreateRequest.Definition)
+		if reapplyErr != nil {
+			resp.Diagnostics.AddWarning(
+				"Could Not Re-apply SailPoint Workflow Definition",
+				fmt.Sprintf("Workflow %q was created, but re-sending its definition to restore the sp:http auth references failed: %s", workflowAPIResponse.ID, reapplyErr.Error()),
+			)
+		} else {
+			workflowAPIResponse = reapplied
+		}
+	}
+
 	// The API always creates workflows disabled. When the configuration asks for
 	// enabled = true, enable it with a follow-up update so state matches the plan. (#175)
 	if plan.Enabled.ValueBool() {
@@ -366,6 +385,18 @@ func (r *workflowResource) Create(ctx context.Context, req resource.CreateReques
 			return
 		}
 		workflowAPIResponse = enabledWorkflow
+	}
+
+	// Keep the sent auth references the API left out of its response, so an
+	// empty paramID (always dropped) or a reference the API refused to store
+	// does not cause "inconsistent result after apply". (#221)
+	if steps := nonEmptyStrippedSteps(restoreStrippedAuthRefs(workflowAPIResponse.Definition, apiCreateRequest.Definition)); len(steps) > 0 {
+		resp.Diagnostics.AddWarning(
+			"SailPoint Did Not Store sp:http Auth References",
+			fmt.Sprintf("Workflow %q was created, but SailPoint did not keep the paramID/refID of these steps: %s. "+
+				"The configured values are kept in state; the steps may fail at run time until the authentication is set in ISC.",
+				workflowAPIResponse.ID, strings.Join(steps, ", ")),
+		)
 	}
 
 	// Map the API response back to the resource model
@@ -446,6 +477,12 @@ func (r *workflowResource) Read(ctx context.Context, req resource.ReadRequest, r
 			"Received nil response from SailPoint API",
 		)
 		return
+	}
+
+	// Keep the auth references from prior state that the API leaves out (an
+	// empty paramID is never returned), so they do not show as drift. (#221)
+	if prior, priorDiags := priorState.ToAPI(ctx); !priorDiags.HasError() {
+		restoreStrippedAuthRefs(workflowResponse.Definition, prior.Definition)
 	}
 
 	// Map the response to the resource model
@@ -545,6 +582,9 @@ func (r *workflowResource) Update(ctx context.Context, req resource.UpdateReques
 		)
 		return
 	}
+
+	// Keep the sent auth references the API leaves out of its response. (#221)
+	restoreStrippedAuthRefs(workflowAPIResponse.Definition, apiUpdateRequest.Definition)
 
 	// Map the API response back to the resource model
 	var newState workflowModel
