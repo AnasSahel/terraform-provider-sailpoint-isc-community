@@ -13,6 +13,7 @@ import (
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/client"
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/common"
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/common/planmodifiers"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -316,7 +317,10 @@ func (r *entitlementResource) Create(ctx context.Context, req resource.CreateReq
 			return
 		}
 		if updated != nil {
-			final = updated
+			final = r.readAfterPatch(ctx, id, updated, &resp.Diagnostics)
+			if resp.Diagnostics.HasError() {
+				return
+			}
 		}
 	}
 
@@ -398,19 +402,49 @@ func (r *entitlementResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
+	if len(ops) > 0 {
+		apiResp = r.readAfterPatch(ctx, id, apiResp, &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
 	var newState entitlementModel
 	resp.Diagnostics.Append(newState.FromAPI(ctx, apiResp)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// The PATCH response can format or resolve read-only fields differently
-	// from GET (issue #221). The plan took them from state, so keep those.
+	// The plan took the read-only fields from state; keep them even if this
+	// read formats or resolves them differently (issue #221).
 	newState.keepReadOnlyFromState(&state)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 	tflog.Info(ctx, "Successfully updated entitlement", map[string]any{
 		"id":      newState.ID.ValueString(),
 		"patches": len(ops),
 	})
+}
+
+// readAfterPatch returns what GET reads once it shows the patched version, so
+// that state matches the next refresh. If GET does not catch up in time, it
+// warns and returns the PATCH response.
+func (r *entitlementResource) readAfterPatch(ctx context.Context, id string, patched *client.EntitlementAPI, diags *diag.Diagnostics) *client.EntitlementAPI {
+	got, caughtUp, err := r.waitForPatchedRead(ctx, id, patched)
+	if err != nil {
+		diags.AddError(
+			"Error reading SailPoint Entitlement after update",
+			fmt.Sprintf("Entitlement %q was updated, but reading it back failed: %s", id, err.Error()),
+		)
+		return nil
+	}
+	if !caughtUp || got == nil {
+		diags.AddWarning(
+			"SailPoint Entitlement Read Is Behind",
+			fmt.Sprintf("Entitlement %q was updated, but SailPoint still returned the previous version after %s. "+
+				"The next plan may show this change again until SailPoint catches up; it will then be empty.", id, readAfterWriteTimeout),
+		)
+		return patched
+	}
+	return got
 }
 
 // Delete is a no-op for entitlements — they are managed by source aggregation
