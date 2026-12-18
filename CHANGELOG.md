@@ -7,18 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-18
+
 ### Added
 
 - **`sailpoint_managed_cluster` data source.** Looks up a managed (VA) cluster by `id` or exact `name`, so `sailpoint_source.cluster.id` no longer needs a hardcoded, tenant-specific ID. The API has no reliable name filter, so the provider lists all clusters and matches the name itself. Key material is never read into state. (#204)
 - **`sailpoint_managed_client` data source.** Reads a virtual appliance (managed client) by `id`, or by exact `name` optionally narrowed with `cluster_id`, and exposes its cluster, status, version, IP and last-seen time. The client secret, alert key and VA download URL are never read into state. (#205)
 - **`sailpoint_approval_config` resource.** Manages approval reminders, escalation, timeout and fallback approver for a role, access profile, entitlement or the whole tenant, on the experimental `/generic-approvals/v1/config` API. Settings you leave out keep SailPoint's value. Destroy deletes the object's own config so it inherits the tenant config again; for the tenant config, destroy only removes it from state. Import with `<scope>/<object_id>`. (#203)
-- **`sailpoint_role` membership criteria gain `values`.** A criteria node takes `values`, a list of strings, instead of `string_value`, at all three levels, and the data source exposes it. The SailPoint UI saves every criteria row as `values`, so UI-built roles now import and plan clean instead of losing their values and having their membership rewritten on the next apply. Set exactly one of the two on a leaf and neither on `AND`/`OR`; plan-time validation now enforces this. Order is kept, and configurations using `string_value` are unchanged. (#212)
+- **`sailpoint_role` membership criteria gain `values`.** A criteria node takes `values`, a list of strings, instead of `string_value`, at all three levels, and the data source exposes it. The SailPoint UI saves every criteria row as `values`, so UI-built roles now import and plan clean instead of losing their values and having their membership rewritten on the next apply. Set exactly one of the two on a leaf and neither on `AND`/`OR`; plan-time validation now enforces this. Order is kept, and configurations using `string_value` are unchanged. Contributed by Aaron Glass. (#212)
 - **`sailpoint_role.access_request_config` gains `dimension_schema` and `form_definition_id`.** `dimension_schema.dimension_attributes` lists the identity attributes a dynamic role's dimensions are keyed on (`name`, `display_name`, and `derived`, which defaults to `true`), and `form_definition_id` sets the form shown to the requester. Both are also exposed by the `sailpoint_role` data source. Leaving them out keeps the role's current values, so changing another access request setting no longer strips a dynamic role's dimension schema. Contributed by Aaron Glass. (#212)
 
 ### Changed
 
 - **Changing `sailpoint_role.dimensional` now replaces the role.** The roles API does not patch `dimensional`, and the provider used to send `replace /dimensional`. (#212)
 - **`sailpoint_role.access_request_config` keeps SailPoint's values for settings you leave out.** The block itself and its `comments_required`, `denial_comments_required`, `reauthorization_required` and `require_end_date` are now read back from SailPoint when left out of the configuration, instead of being removed. (#212)
+- **Applies that change a `sailpoint_entitlement` can take up to about a minute longer.** ISC's GET lags 30 to 60 seconds behind a PATCH, so the provider now waits (up to 2 minutes) until GET returns the patched entitlement before saving state. (#221)
 
 ### Deprecated
 
@@ -27,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Creating a `sailpoint_role` without `segments` or `access_request_config` no longer fails** with `Provider produced inconsistent result after apply` and leaves the role tainted. `segments` defaults to `[]`, and `access_request_config` is read back from SailPoint. Existing state needs no migration. (#212)
+- **Creating a `sailpoint_workflow` with `enabled = true` no longer fails with `400 failed to create workflow in an enabled state`.** 3.3.0 fixed the plan, but the create call still sent `enabled: true`. The workflow is now always created disabled, then enabled in the same apply. (#175)
+- **`sailpoint_launcher` no longer shows a permanent diff when `owner` is left out.** ISC stamps the owner on every write, and the provider used to plan it back to null on every run. `owner.type` and `owner.id` are now Optional+Computed, and `reference.name` keeps its value unless `reference.id` changes. Remove the `owner` block if you still have one. (#209)
+- **`sailpoint_source_attribute_sync_config` adoption fixed.** Three errors are gone: a `Value Conversion Error` when `source` is unknown at plan, a `400` when an identity attribute was renamed since the sync config was saved (the current `displayName` is now sent), and `Invalid attribute name` for an entry declared `enabled = false` that ISC had dropped (it is now treated as converged). An absent entry declared `enabled = true` still errors. (#211)
+- **`sailpoint_entitlement` update after import no longer fails with `inconsistent result after apply`.** The PATCH response returns `created` with more precision and another `source.name` than GET. Read-only fields (`created`, `source`, `attribute`, `value`, `source_schema_object_type`, `cloud_governed`) now keep their state value on update. (#221)
+- **`sailpoint_workflow` `sp:http` steps no longer taint the workflow over auth references.** ISC mints its own `refID` on create and sometimes drops `paramID`/`refID`, also inside `sp:loop`. State now keeps the configured values, updates send the `refID` ISC holds, and create warns, naming each step, when ISC did not store a reference (set its authentication in the Workflow Builder). `ignore_json_changes` is no longer needed for `refID`. (#221)
+- **`sailpoint_source_correlation_config` update after import no longer fails** with `was null, but now cty.False` on `complex`, `ignore_case`, `match_mode` or `name`. Prior values are now carried into the plan only when known, and matched by `property` + `value` instead of list position, so reordering assignments no longer swaps their flags. (#221)
 
 ## [3.3.0] - 2026-10-13
 
@@ -650,6 +659,7 @@ This release ensures all documentation and examples match the actual provider ca
 
 ---
 
+[3.4.0]: https://github.com/AnasSahel/terraform-provider-sailpoint-isc-community/compare/v3.3.0...v3.4.0
 [3.3.0]: https://github.com/AnasSahel/terraform-provider-sailpoint-isc-community/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/AnasSahel/terraform-provider-sailpoint-isc-community/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/AnasSahel/terraform-provider-sailpoint-isc-community/compare/v3.0.0...v3.1.0
