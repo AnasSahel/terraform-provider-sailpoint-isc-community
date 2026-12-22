@@ -5,6 +5,7 @@ package entitlement
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/client"
@@ -117,6 +118,43 @@ func TestToPatchOperations_ExplicitNullRemoves(t *testing.T) {
 	for _, p := range got {
 		if !want[p] {
 			t.Fatalf("unexpected op %q in %v", p, got)
+		}
+	}
+}
+
+// TestToPatchOperations_AddsMissingFields covers issue #227: the API silently
+// ignores a "replace" of a field the entitlement does not have.
+func TestToPatchOperations_AddsMissingFields(t *testing.T) {
+	plan := baseState(t)
+	state := plan
+	state.Description = types.StringNull()
+	state.Owner = types.ObjectNull(common.ObjectRefObjectType.AttrTypes)
+	state.Segments = types.SetNull(types.StringType)
+
+	ops, diags := plan.ToPatchOperations(context.Background(), &state)
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	want := []string{"add /description", "add /owner", "add /segments"}
+	if got := opPaths(ops); !slices.Equal(got, want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+}
+
+// An empty description exists in ISC, so it is replaced, not added.
+func TestToPatchOperations_ReplacesExistingDescription(t *testing.T) {
+	for _, prior := range []string{"desc", ""} {
+		state := baseState(t)
+		state.Description = types.StringValue(prior)
+		plan := state
+		plan.Description = types.StringValue("new")
+
+		ops, diags := plan.ToPatchOperations(context.Background(), &state)
+		if diags.HasError() {
+			t.Fatalf("unexpected diagnostics: %v", diags)
+		}
+		if got := opPaths(ops); !slices.Equal(got, []string{"replace /description"}) {
+			t.Fatalf("prior %q: expected [replace /description], got %v", prior, got)
 		}
 	}
 }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`sailpoint_entitlement` can set a `description`, `owner` or `segments` on an entitlement that has none.** The provider sent a JSON Patch `replace`, which SailPoint answers with 200 and ignores when the field is missing. It now sends `add` in that case. (#227)
+
 ## [3.4.0] - 2026-12-18
 
 ### Added
