@@ -209,6 +209,15 @@ func (r *formDefinitionResource) Schema(_ context.Context, _ resource.SchemaRequ
 					},
 				},
 			},
+			"form_buttons": schema.StringAttribute{
+				MarkdownDescription: "JSON array of the form's buttons, for example to change the submit button label. Each object has `id` and `config` (`alignment`, `label`, `type`). The list replaces all the buttons of the form. When omitted, the value SailPoint holds is kept.",
+				Optional:            true,
+				Computed:            true,
+				CustomType:          jsontypes.NormalizedType{},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseNonNullStateForUnknown(),
+				},
+			},
 			"created": schema.StringAttribute{
 				MarkdownDescription: "The date and time when the form definition was created.",
 				Computed:            true,

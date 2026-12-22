@@ -52,6 +52,7 @@ output "form_elements" {
 
 - `created` (String) The date and time when the form definition was created.
 - `description` (String) The description of the form definition.
+- `form_buttons` (String) JSON array of the form's buttons. Each object has `id` and `config` (`alignment`, `label`, `type`).
 - `form_conditions` (Attributes List) List of conditions for the form definition. Conditions control the visibility and behavior of form elements based on form inputs and other conditions. (see [below for nested schema](#nestedatt--form_conditions))
 - `form_elements` (String) JSON array of form elements (fields, sections, etc.). Elements must be wrapped in SECTION elements. Each element object has: id, elementType (TEXT, TOGGLE, TEXTAREA, HIDDEN, PHONE, EMAIL, SELECT, DATE, SECTION, COLUMN_SET, IMAGE, DESCRIPTION), config, key, validations.
 - `form_input` (Attributes List) List of form inputs that can be passed into the form for use in conditional logic. (see [below for nested schema](#nestedatt--form_input))

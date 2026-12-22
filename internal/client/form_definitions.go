@@ -31,8 +31,11 @@ type FormDefinitionAPI struct {
 	FormInput      []FormInputAPI     `json:"formInput,omitempty"`
 	FormElements   []FormElementAPI   `json:"formElements,omitempty"`
 	FormConditions []FormConditionAPI `json:"formConditions,omitempty"`
-	Created        string             `json:"created,omitempty"`
-	Modified       string             `json:"modified,omitempty"`
+	// FormButtons is kept as raw objects so that no button setting is dropped. omitzero
+	// (not omitempty) still sends an explicitly empty list.
+	FormButtons []map[string]interface{} `json:"formButtons,omitzero"`
+	Created     string                   `json:"created,omitempty"`
+	Modified    string                   `json:"modified,omitempty"`
 }
 
 // FormInputAPI represents a form input that can be passed into the form for use in conditional logic.

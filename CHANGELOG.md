@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`sailpoint_form_definition.form_buttons`.** A JSON list of the form's buttons, so the submit button label can be set in the configuration. Leaving it out keeps SailPoint's value. Also exposed by the data source. (#229)
+
 ## [3.4.0] - 2026-12-18
 
 ### Added

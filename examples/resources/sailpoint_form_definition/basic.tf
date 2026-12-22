@@ -30,4 +30,16 @@ resource "sailpoint_form_definition" "basic" {
       ]
     }
   ])
+
+  # Optional. Changes the submit button label. Omit to keep SailPoint's buttons.
+  form_buttons = jsonencode([
+    {
+      id = "form-btn-submit"
+      config = {
+        alignment = "right"
+        label     = "Send"
+        type      = "submit"
+      }
+    }
+  ])
 }
