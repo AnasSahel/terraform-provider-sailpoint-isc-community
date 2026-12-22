@@ -8,6 +8,7 @@ import (
 
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/client"
 	"github.com/AnasSahel/terraform-provider-sailpoint-isc-community/internal/common"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
@@ -126,7 +127,7 @@ func (m *entitlementModel) ToPatchOperations(ctx context.Context, state *entitle
 
 	if !m.Description.IsUnknown() && !m.Description.Equal(state.Description) {
 		if !m.Description.IsNull() {
-			ops = append(ops, client.NewReplacePatch("/description", m.Description.ValueString()))
+			ops = append(ops, setPatch("/description", state.Description, m.Description.ValueString()))
 		} else {
 			ops = append(ops, client.NewRemovePatch("/description"))
 		}
@@ -160,7 +161,7 @@ func (m *entitlementModel) ToPatchOperations(ctx context.Context, state *entitle
 			if ownerChanged(ctx, planOwner, state.Owner, &diagnostics) {
 				ownerAPI, diags := common.NewObjectRefToAPIPtr(ctx, planOwner)
 				diagnostics.Append(diags...)
-				ops = append(ops, client.NewReplacePatch("/owner", ownerAPI))
+				ops = append(ops, setPatch("/owner", state.Owner, ownerAPI))
 			}
 		}
 	}
@@ -169,13 +170,23 @@ func (m *entitlementModel) ToPatchOperations(ctx context.Context, state *entitle
 		if !m.Segments.IsNull() {
 			var segs []string
 			diagnostics.Append(m.Segments.ElementsAs(ctx, &segs, false)...)
-			ops = append(ops, client.NewReplacePatch("/segments", segs))
+			ops = append(ops, setPatch("/segments", state.Segments, segs))
 		} else {
 			ops = append(ops, client.NewRemovePatch("/segments"))
 		}
 	}
 
 	return ops, diagnostics
+}
+
+// setPatch returns the operation that writes value to an optional field. The
+// API answers 200 to a "replace" of a field the entitlement does not have and
+// ignores it, so a field with no prior value is written with "add" (issue #227).
+func setPatch(path string, prior attr.Value, value any) client.JSONPatchOperation {
+	if prior.IsNull() || prior.IsUnknown() {
+		return client.NewAddPatch(path, value)
+	}
+	return client.NewReplacePatch(path, value)
 }
 
 // ownerChanged reports whether the planned owner differs from the owner in state.
