@@ -297,6 +297,7 @@ resource "sailpoint_form_definition" "onboarding_form" {
 ### Optional
 
 - `description` (String) The description of the form definition.
+- `form_buttons` (String) JSON array of the form's buttons, for example to change the submit button label. Each object has `id` and `config` (`alignment`, `label`, `type`). The list replaces all the buttons of the form. When omitted, the value SailPoint holds is kept.
 - `form_conditions` (Attributes List) List of conditions for the form definition. Conditions control the visibility and behavior of form elements based on form inputs and other conditions. (see [below for nested schema](#nestedatt--form_conditions))
 - `form_elements` (String) JSON array of form elements (fields, sections, etc.). Elements must be wrapped in SECTION elements. Each element object has: id, elementType (TEXT, TOGGLE, TEXTAREA, HIDDEN, PHONE, EMAIL, SELECT, DATE, SECTION, COLUMN_SET, IMAGE, DESCRIPTION), config, key, validations. **Important:** Omit fields with zero values (empty strings `""`, empty arrays `[]`, `false`) from the JSON to avoid inconsistent plan errors.
 - `form_input` (Attributes List) List of form inputs that can be passed into the form for use in conditional logic. (see [below for nested schema](#nestedatt--form_input))

@@ -265,6 +265,7 @@ type formDefinitionModel struct {
 	FormInput      types.List             `tfsdk:"form_input"`
 	FormElements   jsontypes.Normalized   `tfsdk:"form_elements"`
 	FormConditions types.List             `tfsdk:"form_conditions"`
+	FormButtons    jsontypes.Normalized   `tfsdk:"form_buttons"`
 	Created        types.String           `tfsdk:"created"`
 	Modified       types.String           `tfsdk:"modified"`
 }
@@ -316,6 +317,14 @@ func (m *formDefinitionModel) FromAPI(ctx context.Context, api client.FormDefini
 		m.FormElements = jsontypes.NewNormalizedNull()
 	}
 
+	// Map formButtons. An empty list is kept as "[]" so it matches `form_buttons = "[]"`.
+	if api.FormButtons != nil {
+		m.FormButtons, diags = common.MarshalJSONOrDefault(api.FormButtons, "[]")
+		diagnostics.Append(diags...)
+	} else {
+		m.FormButtons = jsontypes.NewNormalizedNull()
+	}
+
 	return diagnostics
 }
 
@@ -344,6 +353,13 @@ func (m *formDefinitionModel) ToAPI(ctx context.Context) (client.FormDefinitionA
 	if elements, diags := common.UnmarshalJSONField[[]client.FormElementAPI](m.FormElements); elements != nil {
 		apiRequest.FormElements = *elements
 		diagnostics.Append(diags...)
+	}
+
+	// Parse formButtons from JSON. Null or unknown leaves it to the server.
+	buttons, diags := common.UnmarshalJSONField[[]map[string]interface{}](m.FormButtons)
+	diagnostics.Append(diags...)
+	if buttons != nil {
+		apiRequest.FormButtons = *buttons
 	}
 
 	return apiRequest, diagnostics
@@ -398,6 +414,15 @@ func (m *formDefinitionModel) ToPatchOperations(ctx context.Context, state *form
 		if formElementsAPI != nil {
 			diagnostics.Append(diags...)
 			patchOps = append(patchOps, client.NewReplacePatch("/formElements", *formElementsAPI))
+		}
+	}
+
+	// Compare formButtons. "add" also works when the form has no formButtons key yet.
+	if !m.FormButtons.Equal(state.FormButtons) {
+		buttons, diags := common.UnmarshalJSONField[[]map[string]interface{}](m.FormButtons)
+		diagnostics.Append(diags...)
+		if buttons != nil {
+			patchOps = append(patchOps, client.NewAddPatch("/formButtons", *buttons))
 		}
 	}
 

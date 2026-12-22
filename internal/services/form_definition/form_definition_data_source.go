@@ -191,6 +191,11 @@ func (d *formDefinitionDataSource) Schema(_ context.Context, _ datasource.Schema
 					},
 				},
 			},
+			"form_buttons": schema.StringAttribute{
+				MarkdownDescription: "JSON array of the form's buttons. Each object has `id` and `config` (`alignment`, `label`, `type`).",
+				Computed:            true,
+				CustomType:          jsontypes.NormalizedType{},
+			},
 			"created": schema.StringAttribute{
 				MarkdownDescription: "The date and time when the form definition was created.",
 				Computed:            true,
