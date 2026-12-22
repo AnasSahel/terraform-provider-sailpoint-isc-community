@@ -260,6 +260,7 @@ func (r *accessProfileResource) Create(ctx context.Context, req resource.CreateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	state.keepEmptyApprovalSchemes(&plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	tflog.Info(ctx, "Successfully created access profile", map[string]any{
 		"id":   state.ID.ValueString(),
@@ -293,10 +294,12 @@ func (r *accessProfileResource) Read(ctx context.Context, req resource.ReadReque
 		return
 	}
 
+	prior := state // FromAPI replaces the config pointers, so prior keeps the old values.
 	resp.Diagnostics.Append(state.FromAPI(ctx, apiResp)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	state.keepEmptyApprovalSchemes(&prior)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -337,6 +340,7 @@ func (r *accessProfileResource) Update(ctx context.Context, req resource.UpdateR
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	newState.keepEmptyApprovalSchemes(&plan)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &newState)...)
 }
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`sailpoint_access_profile` no longer fails with "inconsistent result after apply" when `approval_schemes = []`.** SailPoint reads an empty approval chain back as absent; the provider now keeps your empty list, for both `access_request_config` and `revoke_request_config`. (#228)
+
 ## [3.4.0] - 2026-12-18
 
 ### Added

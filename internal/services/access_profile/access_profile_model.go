@@ -156,6 +156,32 @@ func (m *accessProfileModel) FromAPI(ctx context.Context, api *client.AccessProf
 	return diagnostics
 }
 
+// keepEmptyApprovalSchemes restores `approval_schemes = []` from prior (the plan
+// on create/update, the state on read). ISC reads an empty approval chain back
+// as absent, which FromAPI maps to null, and Terraform rejects that as an
+// inconsistent result.
+func (m *accessProfileModel) keepEmptyApprovalSchemes(prior *accessProfileModel) {
+	if p, c := prior.AccessRequestConfig, m.AccessRequestConfig; p != nil && c != nil {
+		c.ApprovalSchemes = keepEmpty(p.ApprovalSchemes, c.ApprovalSchemes)
+	}
+	if p := prior.RevokeRequestConfig; p != nil && p.ApprovalSchemes != nil && len(p.ApprovalSchemes) == 0 {
+		// approval_schemes is the only attribute, so ISC may drop the whole object.
+		if m.RevokeRequestConfig == nil {
+			m.RevokeRequestConfig = &revokeRequestConfigModel{}
+		}
+		m.RevokeRequestConfig.ApprovalSchemes = keepEmpty(p.ApprovalSchemes, m.RevokeRequestConfig.ApprovalSchemes)
+	}
+}
+
+// keepEmpty returns prior when it is an empty (not null) list and the API
+// returned no schemes; otherwise the API value wins, so drift still shows.
+func keepEmpty(prior, fromAPI []approvalSchemeModel) []approvalSchemeModel {
+	if prior != nil && len(prior) == 0 && len(fromAPI) == 0 {
+		return prior
+	}
+	return fromAPI
+}
+
 // ---------------------------------------------------------------------------
 // ToAPI
 // ---------------------------------------------------------------------------
